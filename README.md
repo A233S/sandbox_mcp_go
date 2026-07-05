@@ -48,7 +48,7 @@ MCP 端点：`http://server:3800/mcp`（路径可通过 `mcp_path` 自定义）�
 | `sandbox_glob` | 按 glob 模式找文件（支持 `**`），新→旧排序 |
 | `sandbox_grep` | 正则搜索文件内容，最多返回 50 条匹配；`files_only` 只列文件名 |
 | `sandbox_link` | 生成 HTTP 下载链接，实时从容器流式读取；目录自动打包为 .tar.gz |
-| `sandbox_python` | 执行 python 代码；`packages` 先 pip install；不带 id 时用一次性容器，跑完即删 |
+| `sandbox_python` | 执行 python 代码；自动扫描代码中的 import，缺失的第三方包自动 pip install（`packages` 可显式补充；常见的 import 名与 pip 包名差异如 `cv2`/`PIL`/`sklearn` 会自动映射；尽力而为，装不上也照常执行代码，失败信息附在 stderr 前）；不带 id 时用一次性容器，跑完即删；带 id 且代码超过 3KB 时先保存到容器内 `/tmp/NNN.py`（NNN 为随机 3 位数）再执行，结果中会附上路径，便于后续重跑或修改 |
 
 相对路径均相对于容器内 `/workspace`。
 

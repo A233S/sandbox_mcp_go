@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"sort"
@@ -27,6 +28,7 @@ const (
 	timeoutGrace     = 15 * time.Second // ctx budget beyond in-container `timeout`
 	workDir          = "/workspace"
 	bgDir            = "/tmp/.sbx"
+	largeCodeBytes   = 3 * 1024 // python code above this is saved to a file instead of -c
 )
 
 type Sandbox struct {
@@ -418,35 +420,118 @@ func (m *Manager) TailLog(ctx context.Context, id, task string, n int) (string, 
 	return text, nil
 }
 
-// ExecPython runs python code inside an existing sandbox, optionally installing packages.
-func (m *Manager) ExecPython(ctx context.Context, id, code string, packages []string, timeout time.Duration, maxOut int) (string, string, int, error) {
+// ExecPython runs python code inside an existing sandbox. The code's imports are
+// scanned and missing packages (plus any unsatisfied explicit ones) are pip-installed
+// first, best-effort: the code runs even if the install fails, with the failure
+// surfaced as a warning prepended to stderr.
+// Code larger than largeCodeBytes is saved to /tmp/NNN.py and run from there so the
+// caller can re-run or edit it; savedPath is "" otherwise.
+func (m *Manager) ExecPython(ctx context.Context, id, code string, packages []string, timeout time.Duration, maxOut int) (string, string, int, string, error) {
 	cid, err := m.containerFor(id)
 	if err != nil {
-		return "", "", -1, err
+		return "", "", -1, "", err
 	}
 	if timeout <= 0 {
 		timeout = defaultTimeout
 	}
-	if len(packages) > 0 {
+	pipWarn := ""
+	if missing := m.packagesToInstall(ctx, cid, code, packages); len(missing) > 0 {
 		pipArgv := append([]string{"python", "-m", "pip", "install", "-q", "--no-input",
-			"--root-user-action=ignore", "--disable-pip-version-check"}, packages...)
-		stdout, stderr, code, err := m.execRaw(ctx, cid, pipArgv, "", 10*time.Minute, maxOut)
+			"--root-user-action=ignore", "--disable-pip-version-check"}, missing...)
+		_, pipErr, pipCode, err := m.execRaw(ctx, cid, pipArgv, "", 10*time.Minute, maxOut)
 		if err != nil {
-			return stdout, stderr, code, fmt.Errorf("pip install: %w", err)
-		}
-		if code != 0 {
-			return stdout, stderr, code, fmt.Errorf("pip install failed (exit %d): %s", code, strings.TrimSpace(stderr))
+			pipWarn = fmt.Sprintf("[pip install error, running code anyway: %v]\n", err)
+		} else if pipCode != 0 {
+			pipWarn = fmt.Sprintf("[pip install failed (exit %d), running code anyway: %s]\n",
+				pipCode, strings.TrimSpace(pipErr))
 		}
 	}
-	candidates := withTimeoutCmd(timeout, []string{"python", "-c", code})
+	argv := []string{"python", "-c", code}
+	savedPath := ""
+	if len(code) > largeCodeBytes {
+		savedPath = fmt.Sprintf("/tmp/%03d.py", rand.IntN(1000))
+		if _, err := m.WriteFile(ctx, id, savedPath, code); err != nil {
+			return "", "", -1, "", fmt.Errorf("save code to %s: %w", savedPath, err)
+		}
+		argv = []string{"python", savedPath}
+	}
+	candidates := withTimeoutCmd(timeout, argv)
 	stdout, stderr, exit, err := m.execCascade(ctx, cid, candidates, "", timeout+timeoutGrace, maxOut)
 	if exit == 124 {
 		stderr += fmt.Sprintf("\n[killed: timed out after %s]", timeout)
 	}
-	return stdout, stderr, exit, err
+	return stdout, pipWarn + stderr, exit, savedPath, err
+}
+
+// pyDetectScript prints, one per line, the pip specs to install before running the
+// code passed as argv[1]: explicit specs (argv[2:]) not yet satisfied, plus packages
+// for the code's top-level imports that are neither stdlib nor already importable.
+// Import names whose pip package differs are mapped via the alias table. Printed
+// specs contain no whitespace, so shell word-splitting on the output is safe.
+const pyDetectScript = `import ast, importlib.metadata, importlib.util, re, sys
+need = []
+for s in sys.argv[2:]:
+    s = re.sub(r"\s+", "", s)
+    if not s:
+        continue
+    if re.search(r"[\[<>=!~;@]", s):
+        need.append(s)
+        continue
+    try:
+        importlib.metadata.distribution(s)
+    except Exception:
+        need.append(s)
+alias = {"PIL": "pillow", "cv2": "opencv-python-headless", "sklearn": "scikit-learn",
+         "skimage": "scikit-image", "bs4": "beautifulsoup4", "yaml": "PyYAML",
+         "Crypto": "pycryptodome", "dateutil": "python-dateutil", "dotenv": "python-dotenv",
+         "fitz": "PyMuPDF", "docx": "python-docx", "pptx": "python-pptx",
+         "serial": "pyserial", "OpenSSL": "pyOpenSSL", "jwt": "PyJWT",
+         "github": "PyGithub", "websocket": "websocket-client", "zmq": "pyzmq",
+         "psycopg2": "psycopg2-binary", "MySQLdb": "mysqlclient", "nacl": "PyNaCl",
+         "attr": "attrs", "kafka": "kafka-python", "magic": "python-magic"}
+mods = set()
+try:
+    for node in ast.walk(ast.parse(sys.argv[1])):
+        if isinstance(node, ast.Import):
+            mods.update(a.name.split(".")[0] for a in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            mods.add(node.module.split(".")[0])
+except SyntaxError:
+    pass
+stdlib = set(getattr(sys, "stdlib_module_names", ())) | {"__future__", "__main__"}
+for name in sorted(mods):
+    if not name or name in stdlib:
+        continue
+    try:
+        if importlib.util.find_spec(name) is not None:
+            continue
+    except Exception:
+        continue
+    need.append(alias.get(name, name))
+if need:
+    print("\n".join(dict.fromkeys(need)))`
+
+// packagesToInstall runs pyDetectScript inside the container to work out what pip
+// needs to install before the code can run. On any detection failure it returns
+// the explicit specs unchanged and lets pip decide.
+func (m *Manager) packagesToInstall(ctx context.Context, cid, code string, specs []string) []string {
+	argv := append([]string{"python", "-c", pyDetectScript, code}, specs...)
+	stdout, _, exit, err := m.execRaw(ctx, cid, argv, "", time.Minute, 64*1024)
+	if err != nil || exit != 0 {
+		return specs
+	}
+	var need []string
+	for _, line := range strings.Split(stdout, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			need = append(need, line)
+		}
+	}
+	return need
 }
 
 // RunEphemeralPython creates a throwaway container, runs code, and removes it.
+// Like ExecPython it scans the code's imports and pip-installs missing packages
+// first, best-effort: the code runs even if the install fails.
 func (m *Manager) RunEphemeralPython(ctx context.Context, img, code string, packages []string, timeout time.Duration, maxOut int) (string, string, int, error) {
 	if img == "" {
 		img = m.cfg.DefaultImage
@@ -457,17 +542,31 @@ func (m *Manager) RunEphemeralPython(ctx context.Context, img, code string, pack
 	if err := m.ensureImage(ctx, img); err != nil {
 		return "", "", -1, err
 	}
-	cmd := []string{"python", "-c", code}
+	// Detect missing packages (imports + explicit specs), install them best-effort,
+	// then run the code regardless of the install outcome. If detection itself fails,
+	// fall back to installing the explicit specs.
+	detect := "python -c " + quote(pyDetectScript) + " " + quote(code)
+	fallback := "true"
 	if len(packages) > 0 {
 		quoted := make([]string, len(packages))
 		for i, p := range packages {
 			quoted[i] = quote(p)
+			detect += " " + quoted[i]
 		}
-		cmd = []string{"sh", "-c",
-			"pip install -q --no-input --root-user-action=ignore --disable-pip-version-check " +
-				strings.Join(quoted, " ") + " >/dev/null && python -c " + quote(code)}
-		timeout += 10 * time.Minute // leave room for installs
+		fallback = "printf '%s\\n' " + strings.Join(quoted, " ") + " > /tmp/.need"
 	}
+	// The code run keeps the caller's timeout via timeout(1) where available; the
+	// outer context gets extra headroom so installs don't eat the code's budget.
+	runCode := "python -c " + quote(code)
+	run := fmt.Sprintf("if command -v timeout >/dev/null 2>&1; then timeout %d %s; else %s; fi",
+		int(timeout/time.Second), runCode, runCode)
+	cmd := []string{"sh", "-c",
+		detect + " > /tmp/.need 2>/dev/null || " + fallback + "; " +
+			"if [ -s /tmp/.need ]; then pip install -q --no-input --root-user-action=ignore" +
+			" --disable-pip-version-check $(cat /tmp/.need) >/dev/null" +
+			" || echo '[pip install failed, running code anyway]' >&2; fi; " + run}
+	codeTimeout := timeout
+	timeout += 10 * time.Minute // leave room for installs
 	resp, err := m.cli.ContainerCreate(ctx, &container.Config{
 		Image: img,
 		Cmd:   cmd,
@@ -507,7 +606,11 @@ func (m *Manager) RunEphemeralPython(ctx context.Context, img, code string, pack
 	stdout := newHeadTailBuffer(m.maxOutOrDefault(maxOut))
 	stderr := newHeadTailBuffer(m.maxOutOrDefault(maxOut))
 	_, _ = stdcopy.StdCopy(stdout, stderr, logs)
-	return stdout.String(), stderr.String(), exitCode, nil
+	errText := stderr.String()
+	if exitCode == 124 {
+		errText += fmt.Sprintf("\n[killed: timed out after %s]", codeTimeout)
+	}
+	return stdout.String(), errText, exitCode, nil
 }
 
 func (m *Manager) removeSandbox(id string, sb *Sandbox) {

@@ -105,7 +105,7 @@ type pythonArgs struct {
 	Code        string   `json:"code"`
 	ID          *int     `json:"id,omitempty" jsonschema:"omit for a one-off container"`
 	Image       string   `json:"image,omitempty"`
-	Packages    []string `json:"packages,omitempty" jsonschema:"pip install first"`
+	Packages    []string `json:"packages,omitempty" jsonschema:"extra pip specs; imports are auto-detected and installed anyway"`
 	TimeoutS    int      `json:"timeout_s,omitempty" jsonschema:"default 120"`
 	MaxOutputKB int      `json:"max_output_kb,omitempty" jsonschema:"output cap"`
 }
@@ -113,7 +113,7 @@ type pythonArgs struct {
 func registerTools(s *mcp.Server, m *Manager) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "sandbox_init",
-		Description: "Create a sandbox, returns id.",
+		Description: "Create a sandbox, returns id",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, a initArgs) (*mcp.CallToolResult, any, error) {
 		id, err := m.InitSandbox(ctx, a.Image)
 		if err != nil {
@@ -124,14 +124,14 @@ func registerTools(s *mcp.Server, m *Manager) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "sandbox_list",
-		Description: "List sandboxes.",
+		Description: "List sandboxes",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ any) (*mcp.CallToolResult, any, error) {
 		return text(m.List()), nil, nil
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "sandbox_remove",
-		Description: "Remove a sandbox.",
+		Description: "Remove a sandbox",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, a removeArgs) (*mcp.CallToolResult, any, error) {
 		if err := m.Remove(strconv.Itoa(a.ID)); err != nil {
 			return nil, nil, err
@@ -141,7 +141,7 @@ func registerTools(s *mcp.Server, m *Manager) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "sandbox_exec",
-		Description: "Run bash command.",
+		Description: "Run bash command",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, a execArgs) (*mcp.CallToolResult, any, error) {
 		id := strconv.Itoa(a.ID)
 		if a.Background {
@@ -160,7 +160,7 @@ func registerTools(s *mcp.Server, m *Manager) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "sandbox_logs",
-		Description: "Tail background task log; ends with [exit N] when done.",
+		Description: "Tail background task log; ends with [exit N] when done",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, a logsArgs) (*mcp.CallToolResult, any, error) {
 		out, err := m.TailLog(ctx, strconv.Itoa(a.ID), a.Task, a.Tail)
 		if err != nil {
@@ -171,7 +171,7 @@ func registerTools(s *mcp.Server, m *Manager) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "sandbox_read",
-		Description: "Read a file.",
+		Description: "Read a file",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, a readArgs) (*mcp.CallToolResult, any, error) {
 		out, err := m.ReadFile(ctx, strconv.Itoa(a.ID), a.Path, a.Offset, a.Limit, a.LineNumbers)
 		if err != nil {
@@ -182,18 +182,18 @@ func registerTools(s *mcp.Server, m *Manager) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "sandbox_write",
-		Description: "Write a file, creating parent dirs.",
+		Description: "Write a file, creating parent dirs",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, a writeArgs) (*mcp.CallToolResult, any, error) {
-		p, err := m.WriteFile(ctx, strconv.Itoa(a.ID), a.Path, a.Content)
+		_, err := m.WriteFile(ctx, strconv.Itoa(a.ID), a.Path, a.Content)
 		if err != nil {
 			return nil, nil, err
 		}
-		return text("wrote " + p), nil, nil
+		return text("Successfully written"), nil, nil
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "sandbox_edit",
-		Description: "Replace exact text in a file.",
+		Description: "Replace exact text in a file",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, a editArgs) (*mcp.CallToolResult, any, error) {
 		msg, err := m.EditFile(ctx, strconv.Itoa(a.ID), a.Path, a.Old, a.New, a.ReplaceAll)
 		if err != nil {
@@ -204,7 +204,7 @@ func registerTools(s *mcp.Server, m *Manager) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "sandbox_glob",
-		Description: "Find files by glob, newest first.",
+		Description: "Find files by glob, newest first",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, a globArgs) (*mcp.CallToolResult, any, error) {
 		out, err := m.Glob(ctx, strconv.Itoa(a.ID), a.Pattern, a.Path)
 		if err != nil {
@@ -215,7 +215,7 @@ func registerTools(s *mcp.Server, m *Manager) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "sandbox_grep",
-		Description: "Regex search file contents.",
+		Description: "Regex search file contents",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, a grepArgs) (*mcp.CallToolResult, any, error) {
 		out, err := m.Grep(ctx, strconv.Itoa(a.ID), a.Pattern, a.Path, a.Glob, a.IgnoreCase, a.FilesOnly)
 		if err != nil {
@@ -226,7 +226,7 @@ func registerTools(s *mcp.Server, m *Manager) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "sandbox_link",
-		Description: "Get HTTP download link for a file or dir (dir served as .tar.gz).",
+		Description: "Get HTTP download link for a file",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, a linkArgs) (*mcp.CallToolResult, any, error) {
 		u, err := m.AddLink(ctx, strconv.Itoa(a.ID), a.Path)
 		if err != nil {
@@ -237,19 +237,23 @@ func registerTools(s *mcp.Server, m *Manager) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "sandbox_python",
-		Description: "Run python code; without id uses a one-off container removed after run.",
+		Description: "Run python code; If no ID is provided, Python runs in an ephemeral container and files are not saved.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, a pythonArgs) (*mcp.CallToolResult, any, error) {
-		var stdout, stderr string
+		var stdout, stderr, saved string
 		var code int
 		var err error
 		if a.ID != nil {
-			stdout, stderr, code, err = m.ExecPython(ctx, strconv.Itoa(*a.ID), a.Code, a.Packages, secs(a.TimeoutS), kb(a.MaxOutputKB))
+			stdout, stderr, code, saved, err = m.ExecPython(ctx, strconv.Itoa(*a.ID), a.Code, a.Packages, secs(a.TimeoutS), kb(a.MaxOutputKB))
 		} else {
 			stdout, stderr, code, err = m.RunEphemeralPython(ctx, a.Image, a.Code, a.Packages, secs(a.TimeoutS), kb(a.MaxOutputKB))
 		}
 		if err != nil {
 			return nil, nil, err
 		}
-		return text(execText(stdout, stderr, code)), nil, nil
+		out := execText(stdout, stderr, code)
+		if saved != "" {
+			out += fmt.Sprintf("\n[code saved to %s; re-run with sandbox_exec or modify with sandbox_edit]", saved)
+		}
+		return text(out), nil, nil
 	})
 }

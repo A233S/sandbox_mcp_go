@@ -29,8 +29,7 @@ func main() {
 
 	server := mcp.NewServer(&mcp.Implementation{Name: "sandbox", Version: "1.0.0"}, &mcp.ServerOptions{
 		Instructions: "Docker sandboxes. sandbox_init returns an integer id the other tools require. " +
-			"Relative paths resolve against /workspace. Oversized command output keeps head+tail. " +
-			"Idle sandboxes are auto-removed.",
+			"Relative paths resolve against /workspace.",
 	})
 	registerTools(server, m)
 
